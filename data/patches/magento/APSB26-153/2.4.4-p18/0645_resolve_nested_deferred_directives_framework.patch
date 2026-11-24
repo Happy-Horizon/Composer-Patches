@@ -1,7 +1,7 @@
 diff --git a/vendor/magento/framework/Filter/Template.php b/vendor/magento/framework/Filter/Template.php
---- a/vendor/magento/framework/Filter/Template.php
-+++ b/vendor/magento/framework/Filter/Template.php
-@@ -113,12 +113,12 @@ class Template implements FilterInterface
+--- a/vendor/magento/framework/Filter/Template.php	2026-11-24 13:42:23.843259607 +0000
++++ b/vendor/magento/framework/Filter/Template.php	2026-11-24 13:43:09.383003185 +0000
+@@ -111,12 +111,12 @@
      /**
       * @var FilteringDepthMeter|null
       */
@@ -16,7 +16,7 @@ diff --git a/vendor/magento/framework/Filter/Template.php b/vendor/magento/frame
  
      /**
       * @param StringUtils $string
-@@ -219,8 +219,8 @@ class Template implements FilterInterface
+@@ -219,8 +219,8 @@
              // Processing of template directives.
              $value = $this->resolveDirectives($value);
  
@@ -27,16 +27,20 @@ diff --git a/vendor/magento/framework/Filter/Template.php b/vendor/magento/frame
                  $value = $this->resolveDeferredDirectives($value);
              }
  
-@@ -229,6 +229,8 @@ class Template implements FilterInterface
+@@ -229,7 +229,11 @@
              // The depth meter and the deferral registry are shared for the whole process. A directive
              // that throws must not leave them behind, or every later template filtered in the same
              // process is no longer treated as the root and emits unresolved deferral placeholders.
-+            // Only clear at true process root (depth 1): nested email filters may resolve their own
-+            // placeholders without wiping deferrals that still belong to an outer filter.
-             if ($this->filteringDepthMeter->showMark() === 1) {
+-            if ($this->filteringDepthMeter->showMark() === 1) {
++            // Only clear at true process root (depth 1), and only when no deferred tokens remain in
++            // the output so Email Filter subclasses can still resolve leftovers in their override.
++            if ($this->filteringDepthMeter->showMark() === 1
++                && !$this->valueContainsDeferredToken($value)
++            ) {
                  $this->deferredDirectiveRegistry->clear();
              }
-@@ -239,6 +241,36 @@ class Template implements FilterInterface
+             $this->filteringDepthMeter->ascend();
+@@ -239,6 +243,49 @@
      }
  
      /**
@@ -70,10 +74,23 @@ diff --git a/vendor/magento/framework/Filter/Template.php b/vendor/magento/frame
 +    }
 +
 +    /**
++     * Whether the given value contains a deferred-directive token pattern.
++     *
++     * Used when the shared registry was already cleared but a :deferred:<hash>: token remains.
++     *
++     * @param string $value
++     * @return bool
++     */
++    protected function valueContainsDeferredToken(string $value): bool
++    {
++        return (bool)preg_match('/:deferred:[a-f0-9]{64}:/', $value);
++    }
++
++    /**
       * Defers a directive to the root template and returns the placeholder that represents it.
       *
       * @param string $directive
-@@ -257,24 +289,35 @@ class Template implements FilterInterface
+@@ -257,24 +304,35 @@
       * @return string
       * @throws \Exception
       */
@@ -112,9 +129,9 @@ diff --git a/vendor/magento/framework/Filter/Template.php b/vendor/magento/frame
          return $value;
      }
 diff --git a/vendor/magento/framework/Filter/Template/DeferredDirectiveRegistry.php b/vendor/magento/framework/Filter/Template/DeferredDirectiveRegistry.php
---- a/vendor/magento/framework/Filter/Template/DeferredDirectiveRegistry.php
-+++ b/vendor/magento/framework/Filter/Template/DeferredDirectiveRegistry.php
-@@ -81,6 +81,17 @@ class DeferredDirectiveRegistry
+--- a/vendor/magento/framework/Filter/Template/DeferredDirectiveRegistry.php	2026-11-24 13:42:23.843259607 +0000
++++ b/vendor/magento/framework/Filter/Template/DeferredDirectiveRegistry.php	2026-11-24 13:43:09.383003185 +0000
+@@ -81,6 +81,17 @@
      }
  
      /**

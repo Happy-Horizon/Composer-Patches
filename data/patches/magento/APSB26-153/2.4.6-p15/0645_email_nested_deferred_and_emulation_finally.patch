@@ -1,18 +1,23 @@
 diff --git a/vendor/magento/module-email/Model/Template/Filter.php b/vendor/magento/module-email/Model/Template/Filter.php
---- a/vendor/magento/module-email/Model/Template/Filter.php
-+++ b/vendor/magento/module-email/Model/Template/Filter.php
-@@ -1120,9 +1120,21 @@ class Filter extends \Magento\Framework\Filter\Template
+--- a/vendor/magento/module-email/Model/Template/Filter.php	2026-11-24 13:42:23.847259582 +0000
++++ b/vendor/magento/module-email/Model/Template/Filter.php	2026-11-24 13:45:50.386348522 +0000
+@@ -1120,9 +1120,26 @@
      }
  
      /**
-+     * Non-child email templates must resolve their own deferred placeholders even when nested
-+     * inside another Template::filter() call (shared FilteringDepthMeter depth > 1).
++     * Child email fragments must never resolve deferred placeholders (CSS inlining needs the full
++     * HTML document). Non-child emails always resolve their own deferrals, even when nested inside
++     * another Template::filter() call (shared FilteringDepthMeter depth > 1).
++     *
++     * Unlike parent::shouldResolveDeferredDirectives(), depth === 1 alone is not enough: a child
++     * header filtered while the depth meter is incorrectly at 1 would re-defer/forget and leave
++     * :deferred: tokens for MageMe WebForms and similar routes.
 +     *
 +     * @return bool
 +     */
 +    protected function shouldResolveDeferredDirectives(): bool
 +    {
-+        return parent::shouldResolveDeferredDirectives() || !$this->isChildTemplate();
++        return !$this->isChildTemplate();
 +    }
 +
 +    /**
@@ -24,14 +29,19 @@ diff --git a/vendor/magento/module-email/Model/Template/Filter.php b/vendor/mage
       *
       * @param string $value
       * @return string
-@@ -1132,6 +1144,27 @@ class Filter extends \Magento\Framework\Filter\Template
+@@ -1130,8 +1147,51 @@
+      */
+     public function filter($value)
      {
++        // Capture intent at entry: a shared filter instance may flip isChildTemplate while
++        // nested header rendering runs; safety-net decisions must use the entry value.
++        $intendedChild = $this->isChildTemplate();
          try {
              $value = parent::filter($value);
 +
-+            // Safety net: if a non-child email still contains :deferred: tokens after filter(),
-+            // resolve them and log so the nesting module can be identified.
-+            if (!$this->isChildTemplate() && $this->containsDeferredPlaceholders($value)) {
++            // Safety net for WebForms / nested CMS filters: detect leftover :deferred:<sha256>:
++            // tokens by pattern and force-resolve for non-child (document-owning) emails.
++            if (!$intendedChild && $this->valueContainsDeferredToken($value)) {
 +                $template = $this->templateVars['this'] ?? null;
 +                $templateId = null;
 +                if (is_object($template)) {
@@ -45,17 +55,36 @@ diff --git a/vendor/magento/module-email/Model/Template/Filter.php b/vendor/mage
 +                    [
 +                        'template_id' => $templateId,
 +                        'depth' => $this->filteringDepthMeter->showMark(),
++                        'registry_count' => count($this->deferredDirectiveRegistry->getAll()),
 +                    ]
 +                );
-+                $value = $this->resolveDeferredDirectives($value);
++
++                $this->setIsChildTemplate(false);
++                try {
++                    if ($this->containsDeferredPlaceholders($value)) {
++                        $value = $this->resolveDeferredDirectives($value);
++                    }
++                    // Orphaned tokens (registry already cleared): drop them so they never reach the inbox.
++                    if ($this->valueContainsDeferredToken($value)) {
++                        $value = preg_replace('/:deferred:[a-f0-9]{64}:/', '', $value) ?? $value;
++                    }
++                } finally {
++                    $this->setIsChildTemplate($intendedChild);
++                }
++            }
++
++            // Only the document-owning email may clear the shared registry when the process
++            // stack is idle. Child fragments must leave deferrals for their parent.
++            if (!$intendedChild && $this->filteringDepthMeter->showMark() === 0) {
++                $this->deferredDirectiveRegistry->clear();
 +            }
          } catch (Exception $e) {
              // Since a single instance of this class can be used to filter content multiple times, reset callbacks to
              // prevent callbacks running for unrelated content (e.g., email subject and email body)
 diff --git a/vendor/magento/module-email/Model/Template.php b/vendor/magento/module-email/Model/Template.php
---- a/vendor/magento/module-email/Model/Template.php
-+++ b/vendor/magento/module-email/Model/Template.php
-@@ -247,14 +247,12 @@ class Template extends AbstractTemplate
+--- a/vendor/magento/module-email/Model/Template.php	2026-11-24 13:42:23.307262869 +0000
++++ b/vendor/magento/module-email/Model/Template.php	2026-11-24 13:43:09.383003185 +0000
+@@ -247,14 +247,12 @@
          $storeId = $this->getDesignConfig()->getStore();
  
          try {
@@ -73,7 +102,7 @@ diff --git a/vendor/magento/module-email/Model/Template.php b/vendor/magento/mod
      }
  
      /**
-@@ -363,26 +361,27 @@ class Template extends AbstractTemplate
+@@ -363,26 +361,27 @@
          // Support theme fallback for email templates
          $isDesignApplied = $this->applyDesignConfig();
  
@@ -116,3 +145,5 @@ diff --git a/vendor/magento/module-email/Model/Template.php b/vendor/magento/mod
          }
 -        return $text;
      }
+ 
+     /**
