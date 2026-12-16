@@ -2,7 +2,7 @@ diff --git a/vendor/magento/framework/Cache/Frontend/Adapter/SymfonyAdapters/Fil
 index a29ecf7..799a63c 100644
 --- a/vendor/magento/framework/Cache/Frontend/Adapter/SymfonyAdapters/FilesystemTagAdapter.php
 +++ b/vendor/magento/framework/Cache/Frontend/Adapter/SymfonyAdapters/FilesystemTagAdapter.php
-@@ -93,61 +93,97 @@ class FilesystemTagAdapter implements TagAdapterInterface
+@@ -93,61 +93,101 @@ class FilesystemTagAdapter implements TagAdapterInterface
              // Remove tag file if no IDs
              @unlink($file);
              return;
@@ -40,8 +40,12 @@ index a29ecf7..799a63c 100644
 +     */
 +    private function withTagLock(string $tag, callable $callback): void
 +    {
++        // The tag directory can be removed after construction, for example when the cache directory is cleaned
 +        $lockFile = $this->tagDirectory . '.lock-' . $tag;
-+        $handle = @fopen($lockFile, 'c');
++        $directoryExists = is_dir($this->tagDirectory)
++            || @mkdir($this->tagDirectory, 0770, true)
++            || is_dir($this->tagDirectory);
++        $handle = $directoryExists ? @fopen($lockFile, 'c') : false;
 +        if ($handle === false) {
 +            throw new \RuntimeException(
 +                sprintf('Failed to open tag lock file: %s', $lockFile)
