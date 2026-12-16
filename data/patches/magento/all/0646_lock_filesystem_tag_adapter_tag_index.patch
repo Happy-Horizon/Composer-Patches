@@ -1,0 +1,115 @@
+diff --git a/vendor/magento/framework/Cache/Frontend/Adapter/SymfonyAdapters/FilesystemTagAdapter.php b/vendor/magento/framework/Cache/Frontend/Adapter/SymfonyAdapters/FilesystemTagAdapter.php
+index a29ecf7..799a63c 100644
+--- a/vendor/magento/framework/Cache/Frontend/Adapter/SymfonyAdapters/FilesystemTagAdapter.php
++++ b/vendor/magento/framework/Cache/Frontend/Adapter/SymfonyAdapters/FilesystemTagAdapter.php
+@@ -93,61 +93,97 @@ class FilesystemTagAdapter implements TagAdapterInterface
+             // Remove tag file if no IDs
+             @unlink($file);
+             return;
+         }
+ 
+         // Ensure directory exists before writing (defensive check)
+         if (!is_dir($this->tagDirectory)) {
+             @mkdir($this->tagDirectory, 0770, true);
+         }
+ 
+-        // Write IDs, one per line, with trailing newline
++        // Write IDs, one per line, with trailing newline. The content is written to a hidden temporary file and
++        // moved into place, so concurrent readers never see a truncated tag file.
+         $content = implode("\n", $ids) . "\n";
+-        if (@file_put_contents($file, $content, LOCK_EX) === false) {
++        $tmpFile = $this->tagDirectory . '.tmp-' . $tag . '-' . uniqid('', true);
++        if (@file_put_contents($tmpFile, $content) === false || !@rename($tmpFile, $file)) {
++            @unlink($tmpFile);
+             throw new \RuntimeException(
+                 sprintf('Failed to write tag file: %s', $file)
+             );
+         }
+     }
+ 
++    /**
++     * Run a read-modify-write cycle on a tag file while holding an exclusive lock for that tag
++     *
++     * Without the lock, concurrent processes read the same IDs and the last one to write drops the IDs added by
++     * the others, leaving cache entries missing from the tag index. The lock file is hidden, so it is skipped
++     * when the tag files are listed or removed.
++     *
++     * @param string $tag
++     * @param callable $callback
++     * @return void
++     */
++    private function withTagLock(string $tag, callable $callback): void
++    {
++        $lockFile = $this->tagDirectory . '.lock-' . $tag;
++        $handle = @fopen($lockFile, 'c');
++        if ($handle === false) {
++            throw new \RuntimeException(
++                sprintf('Failed to open tag lock file: %s', $lockFile)
++            );
++        }
++
++        try {
++            flock($handle, LOCK_EX);
++            $callback();
++        } finally {
++            fclose($handle);
++        }
++    }
++
+     /**
+      * Add ID to a tag file
+      *
+      * @param string $tag
+      * @param string $id
+      * @return void
+      */
+     private function addIdToTag(string $tag, string $id): void
+     {
+-        $ids = $this->getTagIds($tag);
+-        if (!in_array($id, $ids, true)) {
+-            $ids[] = $id;
+-            $this->setTagIds($tag, $ids);
+-        }
++        $this->withTagLock($tag, function () use ($tag, $id): void {
++            $ids = $this->getTagIds($tag);
++            if (!in_array($id, $ids, true)) {
++                $ids[] = $id;
++                $this->setTagIds($tag, $ids);
++            }
++        });
+     }
+ 
+     /**
+      * Remove ID from a tag file
+      *
+      * @param string $tag
+      * @param string $id
+      * @return void
+      */
+     private function removeIdFromTag(string $tag, string $id): void
+     {
+-        $ids = $this->getTagIds($tag);
+-        $key = array_search($id, $ids, true);
++        $this->withTagLock($tag, function () use ($tag, $id): void {
++            $ids = $this->getTagIds($tag);
++            $key = array_search($id, $ids, true);
+ 
+-        if ($key !== false) {
+-            unset($ids[$key]);
+-            $this->setTagIds($tag, array_values($ids));
+-        }
++            if ($key !== false) {
++                unset($ids[$key]);
++                $this->setTagIds($tag, array_values($ids));
++            }
++        });
+     }
+ 
+     /**
+      * @inheritDoc
+      *
+      * Uses array_intersect for true AND logic (similar to Colin Mollenhour's File backend)
+      */
+     public function getIdsMatchingTags(array $tags): array
+     {
+         if (empty($tags)) {
