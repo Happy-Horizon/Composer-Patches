@@ -1,0 +1,29 @@
+--- a/vendor/magento/framework/Cache/Frontend/Adapter/SymfonyAdapterProvider.php
++++ b/vendor/magento/framework/Cache/Frontend/Adapter/SymfonyAdapterProvider.php
+@@ -198,7 +198,7 @@
+                 ),
+                 'filesystem' => new FilesystemTagAdapter(
+                     $cachePool,
+-                    $this->getCacheDirectory()
++                    !empty($backendOptions['cache_dir']) ? $backendOptions['cache_dir'] : $this->getCacheDirectory()
+                 ),
+                 default => new GenericTagAdapter(
+                     $cachePool,
+--- a/vendor/magento/framework/App/Cache/Manager.php
++++ b/vendor/magento/framework/App/Cache/Manager.php
+@@ -102,13 +102,11 @@
+     {
+         $flushedBackend = [];
+         foreach ($types as $type) {
+-            $frontend = $this->pool->get($type);
+-            $backend = $frontend->getBackend();
++            $backend = $this->pool->get($type)->getBackend();
+             if (in_array($backend, $flushedBackend, true)) { // it was already flushed from another frontend
+                 continue;
+             }
+-            // Call clean on frontend (not backend) for proper abstraction
+-            $frontend->clean();
++            $backend->clean();
+             $flushedBackend[] = $backend;
+         }
+     }
