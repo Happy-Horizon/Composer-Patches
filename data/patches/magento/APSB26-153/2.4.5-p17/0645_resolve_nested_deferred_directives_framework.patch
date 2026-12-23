@@ -1,0 +1,151 @@
+diff --git a/vendor/magento/framework/Filter/Template.php b/vendor/magento/framework/Filter/Template.php
+--- a/vendor/magento/framework/Filter/Template.php	2026-11-24 13:42:23.843259607 +0000
++++ b/vendor/magento/framework/Filter/Template.php	2026-11-24 13:43:09.383003185 +0000
+@@ -111,12 +111,12 @@
+     /**
+      * @var FilteringDepthMeter|null
+      */
+-    private $filteringDepthMeter;
++    protected $filteringDepthMeter;
+ 
+     /**
+      * @var DeferredDirectiveRegistry|null
+      */
+-    private $deferredDirectiveRegistry;
++    protected $deferredDirectiveRegistry;
+ 
+     /**
+      * @param StringUtils $string
+@@ -219,8 +219,8 @@
+             // Processing of template directives.
+             $value = $this->resolveDirectives($value);
+ 
+-            // At the root template, resolve directives that child templates deferred to it.
+-            if ($this->filteringDepthMeter->showMark() === 1) {
++            // Resolve directives that child templates deferred when this filter owns the result.
++            if ($this->shouldResolveDeferredDirectives()) {
+                 $value = $this->resolveDeferredDirectives($value);
+             }
+ 
+@@ -229,7 +229,11 @@
+             // The depth meter and the deferral registry are shared for the whole process. A directive
+             // that throws must not leave them behind, or every later template filtered in the same
+             // process is no longer treated as the root and emits unresolved deferral placeholders.
+-            if ($this->filteringDepthMeter->showMark() === 1) {
++            // Only clear at true process root (depth 1), and only when no deferred tokens remain in
++            // the output so Email Filter subclasses can still resolve leftovers in their override.
++            if ($this->filteringDepthMeter->showMark() === 1
++                && !$this->valueContainsDeferredToken($value)
++            ) {
+                 $this->deferredDirectiveRegistry->clear();
+             }
+             $this->filteringDepthMeter->ascend();
+@@ -239,6 +243,49 @@
+     }
+ 
+     /**
++     * Whether this filter call should resolve deferred directive placeholders in its output.
++     *
++     * Default: only the process-root filter (depth 1). Email filters override this so a non-child
++     * email still resolves its own header deferrals when rendered nested inside another filter.
++     *
++     * @return bool
++     */
++    protected function shouldResolveDeferredDirectives(): bool
++    {
++        return $this->filteringDepthMeter->showMark() === 1;
++    }
++
++    /**
++     * Whether the given value still contains any registered deferred placeholders.
++     *
++     * @param string $value
++     * @return bool
++     */
++    protected function containsDeferredPlaceholders(string $value): bool
++    {
++        foreach ($this->deferredDirectiveRegistry->getAll() as $placeholder => $directive) {
++            if (strpos($value, $placeholder) !== false) {
++                return true;
++            }
++        }
++
++        return false;
++    }
++
++    /**
++     * Whether the given value contains a deferred-directive token pattern.
++     *
++     * Used when the shared registry was already cleared but a :deferred:<hash>: token remains.
++     *
++     * @param string $value
++     * @return bool
++     */
++    protected function valueContainsDeferredToken(string $value): bool
++    {
++        return (bool)preg_match('/:deferred:[a-f0-9]{64}:/', $value);
++    }
++
++    /**
+      * Defers a directive to the root template and returns the placeholder that represents it.
+      *
+      * @param string $directive
+@@ -257,24 +304,35 @@
+      * @return string
+      * @throws \Exception
+      */
+-    private function resolveDeferredDirectives(string $value): string
++    protected function resolveDeferredDirectives(string $value): string
+     {
++        $owned = [];
++
+         foreach ($this->deferredDirectiveRegistry->getAll() as $placeholder => $directive) {
+             if (strpos($value, $placeholder) === false) {
+                 continue;
+             }
+ 
+             $value = str_replace($placeholder, $this->resolveDirectives($directive), $value);
++            $owned[] = $placeholder;
+         }
+ 
+         // A directive that defers again at the root template has no parent left to resolve
+         // it, which would leave an internal placeholder in the output. Emit the directive
+         // itself instead, matching the behaviour before out-of-band deferral.
+         foreach ($this->deferredDirectiveRegistry->getAll() as $placeholder => $directive) {
++            if (strpos($value, $placeholder) === false) {
++                continue;
++            }
++
+             $value = str_replace($placeholder, $directive, $value);
++            $owned[] = $placeholder;
+         }
+ 
+-        $this->deferredDirectiveRegistry->clear();
++        // Only drop placeholders this filter resolved; leave unrelated shared deferrals intact.
++        foreach (array_unique($owned) as $placeholder) {
++            $this->deferredDirectiveRegistry->forget($placeholder);
++        }
+ 
+         return $value;
+     }
+diff --git a/vendor/magento/framework/Filter/Template/DeferredDirectiveRegistry.php b/vendor/magento/framework/Filter/Template/DeferredDirectiveRegistry.php
+--- a/vendor/magento/framework/Filter/Template/DeferredDirectiveRegistry.php	2026-11-24 13:42:23.843259607 +0000
++++ b/vendor/magento/framework/Filter/Template/DeferredDirectiveRegistry.php	2026-11-24 13:43:09.383003185 +0000
+@@ -81,6 +81,17 @@
+     }
+ 
+     /**
++     * Forget a single registered deferral by placeholder token.
++     *
++     * @param string $placeholder
++     * @return void
++     */
++    public function forget(string $placeholder): void
++    {
++        unset($this->directives[$placeholder]);
++    }
++
++    /**
+      * Forget all registered deferrals.
+      *
+      * @return void
